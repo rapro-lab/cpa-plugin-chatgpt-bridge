@@ -7,7 +7,7 @@
   "homepage": "https://github.com/rapro-lab/cpa-plugin-chatgpt-bridge#readme",
   "logo": "https://raw.githubusercontent.com/rapro-lab/cpa-plugin-chatgpt-bridge/main/logo.png",
   "license": "MIT",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "tags": [
     "chatgpt",
     "openai",

@@ -21,8 +21,10 @@
 - **Zero external Go dependencies**: compiles to a single native shared library (`chatgpt-bridge.dll`, `chatgpt-bridge.so`, `chatgpt-bridge.dylib`).
 - **ChatGPT Android API bridge**: translates OpenAI Chat Completions requests to `android.chat.openai.com/backend-api` (authenticated) and `backend-anon` (guest fallback) with live SSE streaming and conversation recovery.
 - **Multi-account token rotation**: round-robin account pool with JWT inspection, cooldowns, and immediate HTTP `429` propagation on rate-limited accounts.
+- **Active-only live model catalog**: automatically syncs available models from your active ChatGPT account, filters internal alpha gate slugs, and replaces stale catalog entries on sync.
+- **Live context limits & opt-in attachment mode**: adjust prompt/system character budgets, advertised `/v1/models` `context_length`, and large-prompt handling (`truncate` or `attachment` via ChatGPT's 3-step `/backend-api/files` upload with automatic fallback to safe truncation) without restarting CPA.
 - **OpenAI `<tool_call>` support & session affinity**: maintains multi-turn sessions and structured tool-calling protocol.
-- **Embedded Web UI dashboard**: manage accounts, inspect usage, and pair the Chrome extension directly inside CPA at `/v0/resource/plugins/chatgpt-bridge/manage`.
+- **Embedded Web UI dashboard**: manage accounts, inspect usage, tune context/attachment limits, and pair the Chrome extension directly inside CPA at `/v0/resource/plugins/chatgpt-bridge/manage`.
 - **Direct HTTP Chrome Extension sync**: captures your ChatGPT `accessToken` and syncs directly to CPA on port `:8317` (no extra local server or port required).
 
 ---
@@ -75,17 +77,31 @@ plugins:
 
 ---
 
+## Runtime Context & Attachment Settings
+
+Persisted in `<data_dir>/settings.json` and editable live via the **"Limites de Contexto & Anexos"** card in `/v0/resource/plugins/chatgpt-bridge/manage` or `GET/POST /v0/management/chatgpt-bridge/settings` (supports `{"reset": true}`):
+
+| Setting | Default | Allowed Range / Values | Description |
+|---|---|---|---|
+| `max_prompt_chars` | `72000` | `4000` – `2000000` | Maximum prompt size (characters) before truncation or attachment upload triggers. |
+| `max_system_chars` | `16000` | `1000` – `500000` | Maximum system prompt size (characters). |
+| `model_context_tokens` | `20000` | `2000` – `1000000` | Context length advertised by `/v1/models` (`context_length`), updated live. |
+| `large_prompt_mode` | `"truncate"` | `"truncate"` / `"attachment"` | `"attachment"` uploads oversized prompts per account via `/backend-api/files` and automatically falls back to safe truncation on upload failure, quota (`429`), or anonymous mode. |
+
+---
+
 ## Architecture
 
 - **`cmd/chatgpt-bridge-plugin/main.go`**: CGo C ABI v1 exports (`cliproxy_plugin_init`, `cliproxyPluginInit`, `cliproxyPluginCall`, `cliproxyPluginFree`, `cliproxyPluginShutdown`).
 - **`internal/bridge/`**:
-  - `client.go`: Android API HTTP client with proxy support, `/conversation`, `/models`, and conversation recovery (`GET /conversation/{id}`).
-  - `translate.go` & `tools/tools.go`: OpenAI Chat Completions to Android payload translator + `<tool_call>` prompt protocol, parser, and schema validator.
+  - `client.go`: Android API HTTP client with proxy support, `/conversation`, `/models`, `/files` 3-step attachment uploads, and conversation recovery (`GET /conversation/{id}`).
+  - `translate.go` & `tools/tools.go`: OpenAI Chat Completions to Android payload translator, large-prompt truncation/attachment preparation, and `<tool_call>` prompt protocol, parser, and schema validator.
+  - `settings.go`: Thread-safe runtime settings store (`settings.json`) with normalization, bounds validation, and reset support.
   - `state.go`: Thread-safe `SessionStore` (LRU 1000, 2h TTL, per-session mutex, atomic JSON persistence) and `AccountStore` (multi-account JWT `InspectJWT`, round-robin `PickReady`, cooldowns).
-  - `sse.go`: Live Android SSE consumer with incremental streaming callback, conversation recovery fallback, and `backend-anon` fallback.
+  - `sse.go`: Live Android SSE consumer with incremental streaming callback, per-account attachment upload + truncation fallback, conversation recovery fallback, and `backend-anon` fallback.
 - **`internal/cpa/`**:
   - `plugin.go`, `config.go`, `auth.go`, `models.go`, `executor.go`: CPA Schema v10 RPC integration (`plugin.register`, `auth.*`, `model.*`, `executor.execute`, `executor.execute_stream`, `host.stream.emit`/`close`, `host.auth.save`).
-  - `management.go` & `webui.go`: Management API under `/v0/management/chatgpt-bridge/*` (including `POST /extension-sync`) and embedded HTML dashboard at `/v0/resource/plugins/chatgpt-bridge/manage`.
+  - `management.go` & `webui.go`: Management API under `/v0/management/chatgpt-bridge/*` (including `POST /extension-sync` and `GET/POST /settings`) and embedded HTML dashboard at `/v0/resource/plugins/chatgpt-bridge/manage`.
 - **`browser-extension/`**: Chrome MV3 extension for automatic or one-click `accessToken` sync.
 
 ---

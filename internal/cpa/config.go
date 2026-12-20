@@ -15,7 +15,7 @@ import (
 const (
 	PluginID           = "chatgpt-bridge"
 	ProviderID         = "chatgpt-bridge"
-	PluginVersion      = "0.1.0"
+	PluginVersion      = "0.2.0"
 	DefaultModelPrefix = "chatgpt-bridge/"
 )
 
