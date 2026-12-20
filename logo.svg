@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0B1F24"/>
+      <stop offset="55%" stop-color="#0F353A"/>
+      <stop offset="100%" stop-color="#0A1922"/>
+    </linearGradient>
+    <linearGradient id="arch" x1="0%" y1="50%" x2="100%" y2="50%">
+      <stop offset="0%" stop-color="#10A37F"/>
+      <stop offset="50%" stop-color="#2DD4BF"/>
+      <stop offset="100%" stop-color="#38BDF8"/>
+    </linearGradient>
+    <linearGradient id="glow" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#34D399" stop-opacity="0.28"/>
+      <stop offset="100%" stop-color="#38BDF8" stop-opacity="0.06"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Rounded app tile -->
+  <rect x="16" y="16" width="480" height="480" rx="112" fill="url(#bg)"/>
+  <rect x="20" y="20" width="472" height="472" rx="108" fill="none" stroke="#2DD4BF" stroke-opacity="0.22" stroke-width="4"/>
+
+  <!-- Subtle radial aura -->
+  <circle cx="256" cy="256" r="180" fill="url(#glow)"/>
+
+  <!-- Upper bridge arch -->
+  <path d="M 118 286 C 148 158, 364 158, 394 286" fill="none" stroke="url(#arch)" stroke-width="26" stroke-linecap="round"/>
+
+  <!-- Bridge deck / data bus -->
+  <line x1="108" y1="288" x2="404" y2="288" stroke="#E2F8F5" stroke-opacity="0.92" stroke-width="16" stroke-linecap="round"/>
+
+  <!-- Vertical suspension cables -->
+  <line x1="176" y1="224" x2="176" y2="280" stroke="#2DD4BF" stroke-opacity="0.65" stroke-width="8" stroke-linecap="round"/>
+  <line x1="256" y1="194" x2="256" y2="280" stroke="#5EEAD4" stroke-opacity="0.85" stroke-width="9" stroke-linecap="round"/>
+  <line x1="336" y1="224" x2="336" y2="280" stroke="#38BDF8" stroke-opacity="0.65" stroke-width="8" stroke-linecap="round"/>
+
+  <!-- Lower return signal curve (bidirectional bridge) -->
+  <path d="M 164 338 C 216 376, 296 376, 348 338" fill="none" stroke="url(#arch)" stroke-width="14" stroke-linecap="round" stroke-opacity="0.75"/>
+
+  <!-- Left node (ChatGPT emerald) -->
+  <circle cx="118" cy="288" r="34" fill="#0B1F24" stroke="#10A37F" stroke-width="14"/>
+  <circle cx="118" cy="288" r="11" fill="#34D399"/>
+
+  <!-- Right node (Proxy cyan) -->
+  <circle cx="394" cy="288" r="34" fill="#0B1F24" stroke="#38BDF8" stroke-width="14"/>
+  <circle cx="394" cy="288" r="11" fill="#7DD3FC"/>
+
+  <!-- Top AI spark star -->
+  <path d="M 256 108 L 265 133 L 290 142 L 265 151 L 256 176 L 247 151 L 222 142 L 247 133 Z" fill="#5EEAD4"/>
+</svg>

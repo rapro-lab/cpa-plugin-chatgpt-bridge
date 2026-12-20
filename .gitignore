@@ -1,0 +1,30 @@
+# Build outputs & compiled binaries
+dist/
+*.dll
+*.so
+*.dylib
+*.h
+*.exe
+*.zip
+checksums.txt
+
+# Test & coverage artifacts
+*.test
+*.out
+coverage.html
+
+# Local runtime state & secrets
+.env
+.env.*
+*.local
+tokens.json
+auth.json
+accounts.json
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+*.swo

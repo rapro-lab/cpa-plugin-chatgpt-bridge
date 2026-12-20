@@ -1,0 +1,19 @@
+{
+  "id": "chatgpt-bridge",
+  "name": "ChatGPT Bridge",
+  "description": "Native Go plugin exposing the ChatGPT Android API inside CLIProxyAPI / EasyCLIProxyAPI with multi-account rotation, SSE streaming, OpenAI tool calling, embedded Web UI, and Chrome extension token sync.",
+  "author": "rapro-lab",
+  "repository": "https://github.com/rapro-lab/cpa-plugin-chatgpt-bridge",
+  "homepage": "https://github.com/rapro-lab/cpa-plugin-chatgpt-bridge#readme",
+  "logo": "https://raw.githubusercontent.com/rapro-lab/cpa-plugin-chatgpt-bridge/main/logo.png",
+  "license": "MIT",
+  "version": "0.1.0",
+  "tags": [
+    "chatgpt",
+    "openai",
+    "bridge",
+    "streaming",
+    "tool-calling",
+    "webui"
+  ]
+}

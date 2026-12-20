@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8" />
+<title>ChatGPT Bridge</title>
+<style>
+  body {
+    width: 340px;
+    margin: 0;
+    padding: 14px;
+    background: #0f1117;
+    color: #e6ebf5;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    font-size: 13px;
+  }
+  h1 {
+    margin: 0 0 10px 0;
+    font-size: 15px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .pill {
+    font-size: 11px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-weight: 500;
+  }
+  .pill.ok { background: rgba(16,163,127,0.2); color: #34d399; }
+  .pill.warn { background: rgba(245,165,36,0.2); color: #fbbf24; }
+  .pill.err { background: rgba(229,72,77,0.2); color: #f87171; }
+  .card {
+    background: #171b24;
+    border: 1px solid #262c3a;
+    border-radius: 8px;
+    padding: 10px 12px;
+    margin-bottom: 10px;
+  }
+  .label { font-size: 11px; color: #93a0b8; margin-bottom: 4px; }
+  .value { font-size: 12px; word-break: break-all; }
+  .row { display: flex; gap: 8px; margin-top: 8px; }
+  button {
+    flex: 1;
+    border: 0;
+    border-radius: 7px;
+    padding: 8px 10px;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    background: #10a37f;
+    color: #fff;
+  }
+  button:hover { background: #0d8c6d; }
+  button.secondary { background: #262c3a; color: #e6ebf5; }
+  button.secondary:hover { background: #333b4d; }
+  button.danger { background: rgba(229,72,77,0.2); color: #f87171; }
+  button:disabled { opacity: 0.45; cursor: not-allowed; }
+  textarea {
+    width: 100%;
+    box-sizing: border-box;
+    min-height: 62px;
+    background: #0d1016;
+    color: #e6ebf5;
+    border: 1px solid #262c3a;
+    border-radius: 6px;
+    padding: 7px;
+    font-size: 11px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+  .msg {
+    margin-top: 8px;
+    font-size: 12px;
+    min-height: 16px;
+    color: #93a0b8;
+  }
+  .msg.ok { color: #34d399; }
+  .msg.err { color: #f87171; }
+</style>
+</head>
+<body>
+  <h1>
+    ChatGPT Bridge
+    <span id="syncPill" class="pill warn">Não pareado</span>
+  </h1>
+
+  <div class="card">
+    <div class="label">Sessão ChatGPT Capturada</div>
+    <div id="tokenInfo" class="value">Nenhum token capturado ainda. Abra chatgpt.com logado.</div>
+    <div class="row">
+      <button id="copyTokenBtn" disabled>Copiar Token</button>
+      <button id="syncNowBtn" class="secondary" disabled>Sincronizar Agora</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="label">Pareamento EasyCLIProxyAPI (HTTP :8317)</div>
+    <div id="pairStatus" class="value" style="margin-bottom:8px;color:#93a0b8;">
+      Cole o JSON copiado do painel ChatGPT Bridge ("Copiar configuração da extensão"):
+    </div>
+    <textarea id="configInput" placeholder='{"apiUrl":"http://127.0.0.1:8317/v0/management/chatgpt-bridge/extension-sync","connectionToken":"..."}'></textarea>
+    <div class="row">
+      <button id="saveConfigBtn">Salvar e Parear</button>
+      <button id="clearConfigBtn" class="danger" style="flex:0 0 auto;">Desparear</button>
+    </div>
+  </div>
+
+  <div id="feedback" class="msg"></div>
+  <script src="popup.js"></script>
+</body>
+</html>
