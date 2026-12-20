@@ -1,9 +1,12 @@
 package bridge
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -272,5 +275,207 @@ func TestModelCatalogLiveSyncReplacesBundledAndFiltersGates(t *testing.T) {
 	}
 	if cat.Has("gpt-6-mini") || cat.Has("chatgpt_alpha_model_external_access_reserved_gate_13") {
 		t.Fatalf("expected stale bundled and internal gate models pruned, got %+v", got)
+	}
+}
+
+func TestSettingsStorePersistenceAndNormalization(t *testing.T) {
+	dir := t.TempDir()
+	store := NewSettingsStore(dir)
+	def := store.Get()
+	if def.MaxPromptChars != DefaultMaxPromptChars || def.MaxSystemChars != DefaultMaxSystemChars ||
+		def.ModelContextTokens != DefaultModelContextTokens || def.LargePromptMode != LargePromptModeTruncate {
+		t.Fatalf("unexpected defaults: %+v", def)
+	}
+
+	updated := store.Update(RuntimeSettings{
+		MaxPromptChars:     120000,
+		MaxSystemChars:     32000,
+		ModelContextTokens: 128000,
+		LargePromptMode:    "ATTACHMENT",
+	})
+	if updated.LargePromptMode != LargePromptModeAttachment || updated.MaxPromptChars != 120000 || updated.ModelContextTokens != 128000 {
+		t.Fatalf("unexpected updated settings: %+v", updated)
+	}
+
+	// Reload from disk in a new store instance
+	reloaded := NewSettingsStore(dir).Get()
+	if reloaded != updated {
+		t.Fatalf("reloaded settings mismatch: got %+v want %+v", reloaded, updated)
+	}
+
+	// Invalid values are normalized cleanly
+	clamped := store.Update(RuntimeSettings{
+		MaxPromptChars:     100,
+		MaxSystemChars:     -5,
+		ModelContextTokens: 500,
+		LargePromptMode:    "invalid-mode",
+	})
+	if clamped.MaxPromptChars != minMaxPromptChars || clamped.MaxSystemChars != DefaultMaxSystemChars ||
+		clamped.ModelContextTokens != minModelContextTokens || clamped.LargePromptMode != LargePromptModeTruncate {
+		t.Fatalf("unexpected clamped settings: %+v", clamped)
+	}
+
+	reset := store.Reset()
+	if reset != DefaultRuntimeSettings() {
+		t.Fatalf("expected reset to match defaults, got %+v", reset)
+	}
+}
+
+func TestTranslateWithCustomSettings(t *testing.T) {
+	cfg := DefaultConfig("")
+	bigSys := strings.Repeat("S", 3000)
+	bigUser := strings.Repeat("U", 6000)
+	sysJSON, _ := json.Marshal(bigSys)
+	userJSON, _ := json.Marshal(bigUser)
+	req := OpenAIRequest{
+		Model: "gpt-6-mini",
+		Messages: []OpenAIMessage{
+			{Role: "system", Content: sysJSON},
+			{Role: "user", Content: userJSON},
+		},
+	}
+
+	res := TranslateOpenAItoAndroidWithSettings(req, cfg, RuntimeSettings{
+		MaxPromptChars:  5000,
+		MaxSystemChars:  1500,
+		LargePromptMode: LargePromptModeAttachment,
+	})
+	if !res.Truncated {
+		t.Fatal("expected Truncated=true when prompt exceeds custom MaxPromptChars")
+	}
+	if !strings.Contains(res.FullPrompt, bigSys) || !strings.Contains(res.FullPrompt, bigUser) {
+		t.Fatalf("expected FullPrompt to retain untruncated system and user content (len=%d)", len(res.FullPrompt))
+	}
+	if len(res.Body.Messages[0].Content.Parts[0]) >= len(res.FullPrompt) {
+		t.Fatalf("expected safe body prompt to be truncated, got body=%d full=%d", len(res.Body.Messages[0].Content.Parts[0]), len(res.FullPrompt))
+	}
+}
+
+func TestExecuteChatCompletion_AttachmentModeAndFallback(t *testing.T) {
+	var (
+		failInit          bool
+		filesInitCalls    int
+		blobPutCalls      int
+		uploadedCalls     int
+		uploadedContent   string
+		lastConvBody      AndroidRequestBody
+		blobAuthHeaderSet bool
+	)
+
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/files":
+			filesInitCalls++
+			if failInit {
+				w.WriteHeader(http.StatusTooManyRequests)
+				_, _ = w.Write([]byte(`{"error":"file upload limit reached"}`))
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"status":     "success",
+				"file_id":    "file_test_123",
+				"upload_url": srv.URL + "/blob/file_test_123",
+			})
+		case r.Method == http.MethodPut && r.URL.Path == "/blob/file_test_123":
+			blobPutCalls++
+			if r.Header.Get("Authorization") != "" {
+				blobAuthHeaderSet = true
+			}
+			if r.Header.Get("x-ms-blob-type") != "BlockBlob" {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			raw, _ := io.ReadAll(r.Body)
+			uploadedContent = string(raw)
+			w.WriteHeader(http.StatusCreated)
+		case r.Method == http.MethodPost && r.URL.Path == "/files/file_test_123/uploaded":
+			uploadedCalls++
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"status":    "success",
+				"file_name": "context.txt",
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/conversation":
+			raw, _ := io.ReadAll(r.Body)
+			lastConvBody = AndroidRequestBody{}
+			_ = json.Unmarshal(raw, &lastConvBody)
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = w.Write([]byte("data: {\"conversation_id\":\"conv-att\",\"message\":{\"id\":\"msg-att\",\"author\":{\"role\":\"assistant\"},\"content\":{\"parts\":[\"ok\"]},\"status\":\"finished_successfully\",\"end_turn\":true}}\n\ndata: [DONE]\n\n"))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	cfg := DefaultConfig(t.TempDir())
+	cfg.BaseURL = srv.URL
+	cfg.AnonBaseURL = srv.URL
+	cfg.AnonFallback = true
+
+	rt := NewRuntime(cfg)
+	rt.Settings.Update(RuntimeSettings{
+		MaxPromptChars:     4000,
+		MaxSystemChars:     2000,
+		ModelContextTokens: 64000,
+		LargePromptMode:    LargePromptModeAttachment,
+	})
+	rt.Accounts.UpsertToken("test-token-1", "tester@example.com", "main", "manual")
+
+	bigPrompt := "START-" + strings.Repeat("x", 6000) + "-END"
+	bigJSON, _ := json.Marshal(bigPrompt)
+	req := OpenAIRequest{
+		Model:    "gpt-6-mini",
+		Messages: []OpenAIMessage{{Role: "user", Content: bigJSON}},
+	}
+
+	// Case 1: Authenticated + attachment mode -> uploads full prompt and attaches file_id
+	res, status, err := rt.ExecuteChatCompletion(context.Background(), req, nil, "", false, nil)
+	if err != nil || status != http.StatusOK || res.Text != "ok" {
+		t.Fatalf("expected success in attachment mode, got status=%d err=%v res=%+v", status, err, res)
+	}
+	if filesInitCalls != 1 || blobPutCalls != 1 || uploadedCalls != 1 {
+		t.Fatalf("expected 1x each upload step, got init=%d put=%d done=%d", filesInitCalls, blobPutCalls, uploadedCalls)
+	}
+	if blobAuthHeaderSet {
+		t.Fatal("Authorization header must NOT be sent to blob storage upload_url")
+	}
+	if uploadedContent != bigPrompt {
+		t.Fatalf("uploaded content mismatch: got len=%d want len=%d", len(uploadedContent), len(bigPrompt))
+	}
+	if lastConvBody.Messages[0].Metadata == nil || len(lastConvBody.Messages[0].Metadata.Attachments) != 1 {
+		t.Fatalf("expected 1 attachment in conversation metadata, got %+v", lastConvBody.Messages[0].Metadata)
+	}
+	att := lastConvBody.Messages[0].Metadata.Attachments[0]
+	if att.ID != "file_test_123" || att.Name != "context.txt" || att.MimeType != "text/plain" || att.Size != len(bigPrompt) {
+		t.Fatalf("unexpected attachment metadata: %+v", att)
+	}
+
+	// Case 2: Upload init fails (quota/429) -> falls back cleanly to truncated body without attachment
+	failInit = true
+	headers := http.Header{"X-Start-Fresh": []string{"true"}}
+	res2, status2, err2 := rt.ExecuteChatCompletion(context.Background(), req, headers, "", false, nil)
+	if err2 != nil || status2 != http.StatusOK || res2.Text != "ok" {
+		t.Fatalf("expected fallback success when upload fails, got status=%d err=%v", status2, err2)
+	}
+	if lastConvBody.Messages[0].Metadata != nil {
+		t.Fatalf("expected nil metadata on upload fallback, got %+v", lastConvBody.Messages[0].Metadata)
+	}
+	if !strings.Contains(lastConvBody.Messages[0].Content.Parts[0], "...[truncated]") {
+		t.Fatalf("expected truncated prompt on fallback, got len=%d", len(lastConvBody.Messages[0].Content.Parts[0]))
+	}
+
+	// Case 3: Anonymous mode -> skips upload completely and sends truncated body
+	failInit = false
+	prevInitCalls := filesInitCalls
+	rt.Accounts.Delete("tester@example.com")
+	res3, status3, err3 := rt.ExecuteChatCompletion(context.Background(), req, headers, "", false, nil)
+	if err3 != nil || status3 != http.StatusOK || res3.Text != "ok" {
+		t.Fatalf("expected anonymous fallback success, got status=%d err=%v", status3, err3)
+	}
+	if filesInitCalls != prevInitCalls {
+		t.Fatalf("expected no /files upload attempt in anonymous mode")
+	}
+	if lastConvBody.Messages[0].Metadata != nil {
+		t.Fatalf("expected nil metadata in anonymous mode, got %+v", lastConvBody.Messages[0].Metadata)
 	}
 }

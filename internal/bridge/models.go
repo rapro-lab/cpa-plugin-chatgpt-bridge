@@ -29,8 +29,17 @@ type AndroidModelEntry struct {
 // to the empirically verified safe single-turn ceiling for ChatGPT Android's
 // /backend-api/conversation endpoint.
 func EffectiveInputTokenLimit(upstreamMax int64) int64 {
-	if upstreamMax <= 0 || upstreamMax > SafeSingleTurnInputTokens {
-		return SafeSingleTurnInputTokens
+	return EffectiveInputTokenLimitWithCap(upstreamMax, SafeSingleTurnInputTokens)
+}
+
+// EffectiveInputTokenLimitWithCap clamps upstreamMax to capTokens (defaulting to
+// SafeSingleTurnInputTokens when capTokens <= 0).
+func EffectiveInputTokenLimitWithCap(upstreamMax, capTokens int64) int64 {
+	if capTokens <= 0 {
+		capTokens = SafeSingleTurnInputTokens
+	}
+	if upstreamMax <= 0 || upstreamMax > capTokens {
+		return capTokens
 	}
 	return upstreamMax
 }

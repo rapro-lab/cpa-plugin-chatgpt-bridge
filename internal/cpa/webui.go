@@ -52,11 +52,19 @@ const managePageHTML = `<!DOCTYPE html>
   .card h2 { margin: 0 0 10px 0; font-size: 15px; }
   .card p { margin: 0 0 12px 0; font-size: 13px; color: var(--muted); }
   .row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
-  input, textarea {
+  input, textarea, select {
     background: #0d1016; color: var(--text); border: 1px solid var(--border);
     border-radius: 8px; padding: 9px 12px; font-size: 13px; font-family: inherit;
   }
-  input { flex: 1; min-width: 220px; }
+  input, select { flex: 1; min-width: 220px; }
+  .settings-grid {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    gap: 12px; margin-bottom: 14px;
+  }
+  .field { display: flex; flex-direction: column; gap: 5px; }
+  .field label { font-size: 12px; color: var(--muted); font-weight: 500; }
+  .field input, .field select { min-width: 0; width: 100%; }
+  .field .hint { font-size: 11px; color: var(--muted); }
   textarea { width: 100%; min-height: 76px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
   button {
     border: 0; border-radius: 8px; padding: 9px 14px; font-size: 13px; font-weight: 500;
@@ -133,6 +141,47 @@ const managePageHTML = `<!DOCTYPE html>
     <div class="stat">
       <div class="stat-label">Fallback Anônimo</div>
       <div class="stat-value" id="statAnon">—</div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2 style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+      <span>Limites de Contexto &amp; Anexos</span>
+      <span id="cfgModePill" class="pill off">—</span>
+    </h2>
+    <p>
+      Ajuste os limites em tempo real (sem reiniciar o CPA) para testar contas Free ou Pagas.
+      No modo <strong>Anexo (.txt)</strong>, prompts acima do limite de caracteres são enviados via
+      <code>/backend-api/files</code>; se falhar, atingir cota ou estiver sem conta, o plugin faz fallback automático para truncar.
+    </p>
+    <div class="settings-grid">
+      <div class="field">
+        <label for="cfgLargeMode">Modo para prompts grandes</label>
+        <select id="cfgLargeMode">
+          <option value="truncate">Truncar texto (padrão — seguro p/ Free)</option>
+          <option value="attachment">Enviar como anexo .txt (fallback p/ truncar)</option>
+        </select>
+        <span class="hint">Contas Free têm cota diária reduzida de uploads de arquivos.</span>
+      </div>
+      <div class="field">
+        <label for="cfgMaxPrompt">Limite de prompt por turno (caracteres)</label>
+        <input id="cfgMaxPrompt" type="number" min="4000" max="2000000" step="1000" value="72000" />
+        <span class="hint">Padrão: 72000 (~80k é o teto seguro do corpo da mensagem).</span>
+      </div>
+      <div class="field">
+        <label for="cfgMaxSystem">Limite de system prompt (caracteres)</label>
+        <input id="cfgMaxSystem" type="number" min="1000" max="500000" step="1000" value="16000" />
+        <span class="hint">Padrão: 16000 caracteres para instruções de sistema.</span>
+      </div>
+      <div class="field">
+        <label for="cfgModelContext">Contexto anunciado nos modelos (tokens)</label>
+        <input id="cfgModelContext" type="number" min="2000" max="1000000" step="1000" value="20000" />
+        <span class="hint">Padrão: 20000. Refletido em <code>/v1/models</code>.</span>
+      </div>
+    </div>
+    <div class="row">
+      <button onclick="saveSettings()">Salvar Configurações</button>
+      <button class="secondary" onclick="resetSettings()">Restaurar Padrões</button>
     </div>
   </div>
 
@@ -329,6 +378,53 @@ function statusPill(acc) {
   return '<span class="pill off">Inativa</span>';
 }
 
+function applySettingsUI(s) {
+  if (!s) return;
+  document.getElementById("cfgLargeMode").value = s.large_prompt_mode || "truncate";
+  document.getElementById("cfgMaxPrompt").value = s.max_prompt_chars || 72000;
+  document.getElementById("cfgMaxSystem").value = s.max_system_chars || 16000;
+  document.getElementById("cfgModelContext").value = s.model_context_tokens || 20000;
+  const pill = document.getElementById("cfgModePill");
+  if (s.large_prompt_mode === "attachment") {
+    pill.className = "pill warn";
+    pill.textContent = "Anexo .txt";
+  } else {
+    pill.className = "pill ok";
+    pill.textContent = "Truncar";
+  }
+}
+
+async function saveSettings() {
+  try {
+    const res = await apiFetch("/settings", {
+      method: "POST",
+      body: JSON.stringify({
+        large_prompt_mode: document.getElementById("cfgLargeMode").value,
+        max_prompt_chars: parseInt(document.getElementById("cfgMaxPrompt").value, 10) || 72000,
+        max_system_chars: parseInt(document.getElementById("cfgMaxSystem").value, 10) || 16000,
+        model_context_tokens: parseInt(document.getElementById("cfgModelContext").value, 10) || 20000
+      })
+    });
+    applySettingsUI(res.settings);
+    toast("Configurações salvas e aplicadas imediatamente.");
+  } catch (e) {
+    toast("Erro ao salvar configurações: " + e.message);
+  }
+}
+
+async function resetSettings() {
+  try {
+    const res = await apiFetch("/settings", {
+      method: "POST",
+      body: JSON.stringify({ reset: true })
+    });
+    applySettingsUI(res.settings);
+    toast("Configurações restauradas para os padrões.");
+  } catch (e) {
+    toast("Erro ao restaurar padrões: " + e.message);
+  }
+}
+
 async function refreshAll() {
   try {
     const st = await apiFetch("/status");
@@ -336,6 +432,9 @@ async function refreshAll() {
     document.getElementById("statModels").textContent = st.models_count;
     document.getElementById("statSessions").textContent = st.sessions_count;
     document.getElementById("statAnon").textContent = st.anon_fallback ? "Ativo" : "Desativado";
+    if (st.settings) {
+      applySettingsUI(st.settings);
+    }
 
     const accs = await apiFetch("/accounts");
     const tbody = document.getElementById("accountsBody");

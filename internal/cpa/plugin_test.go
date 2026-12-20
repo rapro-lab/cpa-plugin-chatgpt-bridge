@@ -124,7 +124,66 @@ func TestPluginLifecycleAndExtensionSync(t *testing.T) {
 		t.Fatalf("management.handle /manage failed: %v", err)
 	}
 	uiResp := uiRespAny.(pluginapi.ManagementResponse)
-	if uiResp.StatusCode != http.StatusOK || !strings.Contains(string(uiResp.Body), "ChatGPT Bridge") {
-		t.Fatalf("expected HTML dashboard, got status=%d", uiResp.StatusCode)
+	if uiResp.StatusCode != http.StatusOK || !strings.Contains(string(uiResp.Body), "ChatGPT Bridge") || !strings.Contains(string(uiResp.Body), "cfgLargeMode") {
+		t.Fatalf("expected HTML dashboard with settings card, got status=%d", uiResp.StatusCode)
+	}
+
+	// 6. Verify GET/POST /settings live update and model catalog context reflection
+	getSetReq, _ := json.Marshal(pluginapi.ManagementRequest{
+		Method: http.MethodGet,
+		Path:   "/v0/management/chatgpt-bridge/settings",
+	})
+	getSetRespAny, err := p.HandleMethod(pluginabi.MethodManagementHandle, getSetReq)
+	if err != nil {
+		t.Fatalf("management.handle GET /settings failed: %v", err)
+	}
+	getSetResp := getSetRespAny.(pluginapi.ManagementResponse)
+	if getSetResp.StatusCode != http.StatusOK || !strings.Contains(string(getSetResp.Body), `"large_prompt_mode":"truncate"`) {
+		t.Fatalf("unexpected GET /settings response: %d %s", getSetResp.StatusCode, string(getSetResp.Body))
+	}
+
+	postSetBody, _ := json.Marshal(map[string]any{
+		"large_prompt_mode":    "attachment",
+		"max_prompt_chars":     100000,
+		"max_system_chars":     24000,
+		"model_context_tokens": 128000,
+	})
+	postSetReq, _ := json.Marshal(pluginapi.ManagementRequest{
+		Method: http.MethodPost,
+		Path:   "/v0/management/chatgpt-bridge/settings",
+		Body:   postSetBody,
+	})
+	postSetRespAny, err := p.HandleMethod(pluginabi.MethodManagementHandle, postSetReq)
+	if err != nil {
+		t.Fatalf("management.handle POST /settings failed: %v", err)
+	}
+	postSetResp := postSetRespAny.(pluginapi.ManagementResponse)
+	if postSetResp.StatusCode != http.StatusOK || !strings.Contains(string(postSetResp.Body), `"large_prompt_mode":"attachment"`) {
+		t.Fatalf("unexpected POST /settings response: %d %s", postSetResp.StatusCode, string(postSetResp.Body))
+	}
+
+	// Model catalog should immediately advertise 128000 context tokens
+	modelsRespAny, err := p.HandleMethod(pluginabi.MethodModelStatic, nil)
+	if err != nil {
+		t.Fatalf("model.static failed: %v", err)
+	}
+	modelsResp := modelsRespAny.(pluginapi.ModelResponse)
+	if len(modelsResp.Models) == 0 || modelsResp.Models[0].ContextLength != 128000 {
+		t.Fatalf("expected updated model context_length=128000, got %+v", modelsResp.Models)
+	}
+
+	// Reset settings back to defaults
+	resetReq, _ := json.Marshal(pluginapi.ManagementRequest{
+		Method: http.MethodPost,
+		Path:   "/v0/management/chatgpt-bridge/settings",
+		Body:   []byte(`{"reset":true}`),
+	})
+	resetRespAny, err := p.HandleMethod(pluginabi.MethodManagementHandle, resetReq)
+	if err != nil {
+		t.Fatalf("management.handle POST /settings reset failed: %v", err)
+	}
+	resetResp := resetRespAny.(pluginapi.ManagementResponse)
+	if resetResp.StatusCode != http.StatusOK || !strings.Contains(string(resetResp.Body), `"model_context_tokens":20000`) {
+		t.Fatalf("unexpected POST /settings reset response: %d %s", resetResp.StatusCode, string(resetResp.Body))
 	}
 }

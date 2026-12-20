@@ -159,10 +159,23 @@ type OpenAIChunkDelta struct {
 
 // Android ChatGPT API types
 
+type AndroidAttachment struct {
+	ID            string `json:"id"`
+	Name          string `json:"name"`
+	Size          int    `json:"size"`
+	MimeType      string `json:"mime_type"`
+	FileTokenSize int    `json:"file_token_size,omitempty"`
+}
+
+type AndroidMessageMetadata struct {
+	Attachments []AndroidAttachment `json:"attachments,omitempty"`
+}
+
 type AndroidMessage struct {
-	ID      string         `json:"id"`
-	Author  AndroidAuthor  `json:"author"`
-	Content AndroidContent `json:"content"`
+	ID       string                  `json:"id"`
+	Author   AndroidAuthor           `json:"author"`
+	Content  AndroidContent          `json:"content"`
+	Metadata *AndroidMessageMetadata `json:"metadata,omitempty"`
 }
 
 type AndroidAuthor struct {

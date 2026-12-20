@@ -51,6 +51,8 @@ func (p *Plugin) handleManagementRegister() (any, error) {
 			{Method: http.MethodGet, Path: "/chatgpt-bridge/status", Description: "ChatGPT Bridge plugin status"},
 			{Method: http.MethodGet, Path: "/chatgpt-bridge/accounts", Description: "List synced ChatGPT accounts"},
 			{Method: http.MethodGet, Path: "/chatgpt-bridge/models", Description: "List ChatGPT Android models"},
+			{Method: http.MethodGet, Path: "/chatgpt-bridge/settings", Description: "Get live context and attachment settings"},
+			{Method: http.MethodPost, Path: "/chatgpt-bridge/settings", Description: "Update live context and attachment settings"},
 			{Method: http.MethodPost, Path: "/chatgpt-bridge/extension-sync", Description: "Sync ChatGPT accessToken from Chrome extension"},
 			{Method: http.MethodPost, Path: "/chatgpt-bridge/accounts/delete", Description: "Delete a synced ChatGPT account"},
 			{Method: http.MethodPost, Path: "/chatgpt-bridge/accounts/toggle", Description: "Enable or disable a synced ChatGPT account"},
@@ -107,6 +109,15 @@ func (p *Plugin) handleManagementHandle(raw []byte) (any, error) {
 		return mgmtJSON(http.StatusOK, map[string]any{
 			"models": rt.Catalog.List(),
 		}), nil
+
+	case method == http.MethodGet && sub == "/settings":
+		return mgmtJSON(http.StatusOK, map[string]any{
+			"settings": rt.Settings.Get(),
+			"defaults": bridge.DefaultRuntimeSettings(),
+		}), nil
+
+	case method == http.MethodPost && sub == "/settings":
+		return p.handleSettingsUpdate(rt, req.Body), nil
 
 	case method == http.MethodPost && sub == "/extension-sync":
 		return p.handleExtensionSync(rt, req.Body), nil
@@ -205,6 +216,46 @@ func (p *Plugin) handleExtensionSync(rt *bridge.Runtime, body []byte) pluginapi.
 	})
 }
 
+func (p *Plugin) handleSettingsUpdate(rt *bridge.Runtime, body []byte) pluginapi.ManagementResponse {
+	var payload struct {
+		Reset              bool    `json:"reset"`
+		MaxPromptChars     *int    `json:"max_prompt_chars"`
+		MaxSystemChars     *int    `json:"max_system_chars"`
+		ModelContextTokens *int64  `json:"model_context_tokens"`
+		LargePromptMode    *string `json:"large_prompt_mode"`
+	}
+	if len(body) > 0 {
+		if err := json.Unmarshal(body, &payload); err != nil {
+			return mgmtJSON(http.StatusBadRequest, map[string]any{"success": false, "error": "invalid JSON body"})
+		}
+	}
+	if payload.Reset {
+		updated := rt.Settings.Reset()
+		return mgmtJSON(http.StatusOK, map[string]any{
+			"success":  true,
+			"settings": updated,
+		})
+	}
+	cur := rt.Settings.Get()
+	if payload.MaxPromptChars != nil {
+		cur.MaxPromptChars = *payload.MaxPromptChars
+	}
+	if payload.MaxSystemChars != nil {
+		cur.MaxSystemChars = *payload.MaxSystemChars
+	}
+	if payload.ModelContextTokens != nil {
+		cur.ModelContextTokens = *payload.ModelContextTokens
+	}
+	if payload.LargePromptMode != nil {
+		cur.LargePromptMode = *payload.LargePromptMode
+	}
+	updated := rt.Settings.Update(cur)
+	return mgmtJSON(http.StatusOK, map[string]any{
+		"success":  true,
+		"settings": updated,
+	})
+}
+
 func (p *Plugin) buildStatusPayload(rt *bridge.Runtime) map[string]any {
 	accounts := rt.Accounts.List()
 	ready := 0
@@ -225,6 +276,7 @@ func (p *Plugin) buildStatusPayload(rt *bridge.Runtime) map[string]any {
 		"ready_accounts":          ready,
 		"models_count":            len(rt.Catalog.List()),
 		"sessions_count":          rt.Sessions.Count(),
+		"settings":                rt.Settings.Get(),
 	}
 }
 

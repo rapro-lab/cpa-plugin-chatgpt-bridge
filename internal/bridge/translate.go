@@ -103,8 +103,38 @@ func ExtractFunctionTools(defs []ToolDefinition) (specs []tools.Spec, hasWebSear
 	return specs, hasWebSearch
 }
 
-// TranslateOpenAItoAndroid converts an OpenAI Chat Completions request into an Android /conversation payload.
+// TranslationResult holds the translated Android request along with the
+// untruncated prompt so attachment mode can upload full context when needed.
+type TranslationResult struct {
+	Body       AndroidRequestBody
+	FuncSpecs  []tools.Spec
+	FullPrompt string
+	Truncated  bool
+}
+
+// BuildAttachmentWrapperPrompt builds a concise prompt instructing the model
+// to read the full attached context file.
+func BuildAttachmentWrapperPrompt(filename string, isContinuation bool) string {
+	if isContinuation {
+		return fmt.Sprintf("The full continuation input and tool results are in the attached file (%s). Read the entire attached file carefully and continue responding.", filename)
+	}
+	return fmt.Sprintf("The full instructions, context, and conversation are in the attached file (%s). Read the entire attached file carefully, follow all system and tool instructions inside it, and respond directly to the latest request.", filename)
+}
+
+// TranslateOpenAItoAndroid converts an OpenAI Chat Completions request into an Android /conversation payload
+// using default prompt/system limits.
 func TranslateOpenAItoAndroid(req OpenAIRequest, cfg Config) (AndroidRequestBody, []tools.Spec) {
+	res := TranslateOpenAItoAndroidWithSettings(req, cfg, DefaultRuntimeSettings())
+	return res.Body, res.FuncSpecs
+}
+
+// TranslateOpenAItoAndroidWithSettings converts an OpenAI Chat Completions request into an Android /conversation
+// payload honoring live RuntimeSettings limits while also returning the full untruncated prompt.
+func TranslateOpenAItoAndroidWithSettings(req OpenAIRequest, cfg Config, settings RuntimeSettings) TranslationResult {
+	settings = NormalizeRuntimeSettings(settings)
+	maxSys := settings.MaxSystemChars
+	maxPrompt := settings.MaxPromptChars
+
 	model := strings.TrimSpace(req.Model)
 	if model == "" {
 		model = DefaultModel
@@ -163,21 +193,29 @@ func TranslateOpenAItoAndroid(req OpenAIRequest, cfg Config) (AndroidRequestBody
 	}
 
 	var promptSections []string
+	var fullSections []string
+	truncated := false
+
 	if len(sysParts) > 0 {
-		sysBlock := strings.Join(sysParts, "\n\n")
-		if len(sysBlock) > maxSystemChars {
-			sysBlock = trimPrefixBytes(sysBlock, maxSystemChars) + "\n...[truncated]"
+		rawSys := strings.Join(sysParts, "\n\n")
+		fullSections = append(fullSections, "<system_instructions>\n"+rawSys+"\n</system_instructions>")
+		sysBlock := rawSys
+		if len(sysBlock) > maxSys {
+			sysBlock = trimPrefixBytes(sysBlock, maxSys) + "\n...[truncated]"
+			truncated = true
 		}
 		promptSections = append(promptSections, "<system_instructions>\n"+sysBlock+"\n</system_instructions>")
 	}
 	if len(funcSpecs) > 0 {
-		promptSections = append(promptSections, tools.BuildInstructions(funcSpecs, req.ToolChoice))
+		toolInstr := tools.BuildInstructions(funcSpecs, req.ToolChoice)
+		promptSections = append(promptSections, toolInstr)
+		fullSections = append(fullSections, toolInstr)
 	}
 	if len(transcriptLines) > 0 {
-		transcriptBudget := maxTranscriptChars
+		transcriptBudget := maxPrompt
 		if len(promptSections) > 0 {
 			used := len(strings.Join(promptSections, "\n\n")) + 2
-			if remaining := maxFinalPromptChars - used; remaining < transcriptBudget {
+			if remaining := maxPrompt - used; remaining < transcriptBudget {
 				transcriptBudget = remaining
 			}
 			if transcriptBudget < 4000 {
@@ -186,15 +224,21 @@ func TranslateOpenAItoAndroid(req OpenAIRequest, cfg Config) (AndroidRequestBody
 		}
 		// If there is only a single user turn and no system/tools, send clean user text directly
 		if len(transcriptLines) == 1 && len(promptSections) == 0 && strings.HasPrefix(transcriptLines[0], "[User]: ") {
-			single := strings.TrimPrefix(transcriptLines[0], "[User]: ")
+			singleFull := strings.TrimPrefix(transcriptLines[0], "[User]: ")
+			fullSections = append(fullSections, singleFull)
+			single := singleFull
 			if len(single) > transcriptBudget {
 				single = trimPrefixBytes(single, transcriptBudget) + "\n...[truncated]"
+				truncated = true
 			}
 			promptSections = append(promptSections, single)
 		} else {
-			transcript := strings.Join(transcriptLines, "\n\n")
+			transcriptFull := strings.Join(transcriptLines, "\n\n")
+			fullSections = append(fullSections, transcriptFull)
+			transcript := transcriptFull
 			if len(transcript) > transcriptBudget {
 				transcript = "...[earlier turns truncated]\n\n" + trimSuffixBytes(transcript, transcriptBudget)
+				truncated = true
 			}
 			promptSections = append(promptSections, transcript)
 		}
@@ -203,6 +247,13 @@ func TranslateOpenAItoAndroid(req OpenAIRequest, cfg Config) (AndroidRequestBody
 	finalPrompt := strings.Join(promptSections, "\n\n")
 	if strings.TrimSpace(finalPrompt) == "" {
 		finalPrompt = "Hello"
+	}
+	fullPrompt := strings.Join(fullSections, "\n\n")
+	if strings.TrimSpace(fullPrompt) == "" {
+		fullPrompt = "Hello"
+	}
+	if len(fullPrompt) > maxPrompt {
+		truncated = true
 	}
 
 	tz := cfg.TimezoneOffsetMin
@@ -236,11 +287,22 @@ func TranslateOpenAItoAndroid(req OpenAIRequest, cfg Config) (AndroidRequestBody
 		ForceUseSearch:             hasWebSearch,
 	}
 
-	return body, funcSpecs
+	return TranslationResult{
+		Body:       body,
+		FuncSpecs:  funcSpecs,
+		FullPrompt: fullPrompt,
+		Truncated:  truncated,
+	}
 }
 
 // BuildContinuationText builds the delta message text when continuing an existing Android conversation.
 func BuildContinuationText(messages []OpenAIMessage, maxChars int, funcSpecs []tools.Spec, toolChoice any) string {
+	out, _, _ := BuildContinuationTextWithFull(messages, maxChars, funcSpecs, toolChoice)
+	return out
+}
+
+// BuildContinuationTextWithFull builds both the safe truncated continuation text and the full untruncated text.
+func BuildContinuationTextWithFull(messages []OpenAIMessage, maxChars int, funcSpecs []tools.Spec, toolChoice any) (truncated string, full string, wasTruncated bool) {
 	if maxChars <= 0 {
 		maxChars = DefaultToolContinuationMaxChars
 	}
@@ -268,9 +330,11 @@ func BuildContinuationText(messages []OpenAIMessage, maxChars int, funcSpecs []t
 			parts = append(parts, dir)
 		}
 	}
-	out := strings.Join(parts, "\n\n")
-	if len(out) > maxChars {
-		out = trimPrefixBytes(out, maxChars) + "\n...[truncated]"
+	full = strings.Join(parts, "\n\n")
+	truncated = full
+	if len(truncated) > maxChars {
+		truncated = trimPrefixBytes(truncated, maxChars) + "\n...[truncated]"
+		wasTruncated = true
 	}
-	return out
+	return truncated, full, wasTruncated
 }

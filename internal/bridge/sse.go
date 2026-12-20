@@ -13,13 +13,14 @@ import (
 	"github.com/rapro-lab/cpa-plugin-chatgpt-bridge/internal/bridge/tools"
 )
 
-// Runtime bundles the Android client, model catalog, session store, and account pool.
+// Runtime bundles the Android client, model catalog, session store, account pool, and live settings.
 type Runtime struct {
 	Cfg      Config
 	Client   *AndroidClient
 	Catalog  *ModelCatalog
 	Sessions *SessionStore
 	Accounts *AccountStore
+	Settings *SettingsStore
 }
 
 func NewRuntime(cfg Config) *Runtime {
@@ -29,6 +30,7 @@ func NewRuntime(cfg Config) *Runtime {
 		Catalog:  NewModelCatalog(),
 		Sessions: NewSessionStore(cfg.DataDir),
 		Accounts: NewAccountStore(cfg.DataDir),
+		Settings: NewSettingsStore(cfg.DataDir),
 	}
 }
 
@@ -73,7 +75,10 @@ func (r *Runtime) ExecuteChatCompletion(
 		req.Model = model
 	}
 
-	androidBody, funcSpecs := TranslateOpenAItoAndroid(req, r.Cfg)
+	settings := r.Settings.Get()
+	tr := TranslateOpenAItoAndroidWithSettings(req, r.Cfg, settings)
+	androidBody := tr.Body
+	funcSpecs := tr.FuncSpecs
 	toolsSig := tools.StableSignature(funcSpecs)
 	forcedName := tools.ForcedToolName(req.ToolChoice)
 	hasTools := len(funcSpecs) > 0
@@ -96,6 +101,14 @@ func (r *Runtime) ExecuteChatCompletion(
 		r.Sessions.Delete(sessionKey)
 	}
 
+	truncatedPrompt := ""
+	if len(androidBody.Messages) > 0 && len(androidBody.Messages[0].Content.Parts) > 0 {
+		truncatedPrompt = androidBody.Messages[0].Content.Parts[0]
+	}
+	fullPrompt := tr.FullPrompt
+	exceededLimit := tr.Truncated
+	isContinuation := false
+
 	if convID, parentID := ParseConversationID(req.User); convID != "" {
 		androidBody.ConversationID = &convID
 		if parentID != "" {
@@ -106,18 +119,48 @@ func (r *Runtime) ExecuteChatCompletion(
 			convID := stored.ConversationID
 			androidBody.ConversationID = &convID
 			androidBody.ParentMessageID = stored.MessageID
-			contText := BuildContinuationText(req.Messages, r.Cfg.ToolContinuationMaxChars, funcSpecs, req.ToolChoice)
-			if contText != "" && len(androidBody.Messages) > 0 {
-				androidBody.Messages[0].Content.Parts = []string{contText}
+			contTrunc, contFull, contWasTruncated := BuildContinuationTextWithFull(req.Messages, settings.MaxPromptChars, funcSpecs, req.ToolChoice)
+			if contTrunc != "" && len(androidBody.Messages) > 0 {
+				androidBody.Messages[0].Content.Parts = []string{contTrunc}
+				truncatedPrompt = contTrunc
+				fullPrompt = contFull
+				exceededLimit = contWasTruncated
+				isContinuation = true
 			}
 		} else {
 			r.Sessions.Delete(sessionKey)
 		}
 	}
 
-	promptText := ""
-	if len(androidBody.Messages) > 0 && len(androidBody.Messages[0].Content.Parts) > 0 {
-		promptText = androidBody.Messages[0].Content.Parts[0]
+	attachmentFilename := "context.txt"
+	if isContinuation {
+		attachmentFilename = "continuation.txt"
+	}
+
+	// prepareBodyForToken builds a per-attempt AndroidRequestBody.
+	// In attachment mode with an authenticated token and an oversized prompt,
+	// it uploads the full prompt as a .txt attachment; on any error or when
+	// anonymous, it falls back cleanly to the safe truncated prompt.
+	prepareBodyForToken := func(base AndroidRequestBody, tok string) (AndroidRequestBody, string) {
+		body := base
+		if len(base.Messages) > 0 {
+			msgs := make([]AndroidMessage, len(base.Messages))
+			copy(msgs, base.Messages)
+			msgs[0].Content.Parts = []string{truncatedPrompt}
+			msgs[0].Metadata = nil
+			body.Messages = msgs
+		}
+		usedPrompt := truncatedPrompt
+		if settings.LargePromptMode == LargePromptModeAttachment && exceededLimit && strings.TrimSpace(tok) != "" && strings.TrimSpace(fullPrompt) != "" && len(body.Messages) > 0 {
+			if att, upErr := r.Client.UploadTextAttachment(ctx, attachmentFilename, fullPrompt, tok); upErr == nil && att != nil {
+				body.Messages[0].Content.Parts = []string{BuildAttachmentWrapperPrompt(att.Name, isContinuation)}
+				body.Messages[0].Metadata = &AndroidMessageMetadata{
+					Attachments: []AndroidAttachment{*att},
+				}
+				usedPrompt = fullPrompt
+			}
+		}
+		return body, usedPrompt
 	}
 
 	// Select credential or fall back to anonymous mode
@@ -129,7 +172,8 @@ func (r *Runtime) ExecuteChatCompletion(
 		return nil, http.StatusUnauthorized, fmt.Errorf("no active ChatGPT account synced and anonymous fallback is disabled")
 	}
 
-	resp, err := r.Client.CallConversation(ctx, androidBody, token)
+	attemptBody, promptText := prepareBodyForToken(androidBody, token)
+	resp, err := r.Client.CallConversation(ctx, attemptBody, token)
 	if err != nil {
 		return nil, http.StatusBadGateway, fmt.Errorf("upstream request failed: %w", err)
 	}
@@ -153,17 +197,20 @@ func (r *Runtime) ExecuteChatCompletion(
 		if nextAcc, ok := r.Accounts.PickReadyForModel("", model); ok && nextAcc.ID != account.ID {
 			account = nextAcc
 			token = nextAcc.AccessToken
-			resp, err = r.Client.CallConversation(ctx, androidBody, token)
+			attemptBody, promptText = prepareBodyForToken(androidBody, token)
+			resp, err = r.Client.CallConversation(ctx, attemptBody, token)
 			if err != nil {
 				return nil, http.StatusBadGateway, fmt.Errorf("upstream retry failed: %w", err)
 			}
 		} else if r.Cfg.AnonFallback {
 			token = ""
 			hasAcc = false
-			// Anon cannot continue an authenticated conversation ID
-			androidBody.ConversationID = nil
-			androidBody.ParentMessageID = NewUUID()
-			resp, err = r.Client.CallConversation(ctx, androidBody, "")
+			// Anon cannot continue an authenticated conversation ID or use uploaded attachments
+			anonBase := androidBody
+			anonBase.ConversationID = nil
+			anonBase.ParentMessageID = NewUUID()
+			attemptBody, promptText = prepareBodyForToken(anonBase, "")
+			resp, err = r.Client.CallConversation(ctx, attemptBody, "")
 			if err != nil {
 				return nil, http.StatusBadGateway, fmt.Errorf("anonymous fallback failed: %w", err)
 			}

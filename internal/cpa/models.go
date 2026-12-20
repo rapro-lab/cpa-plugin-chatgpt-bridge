@@ -44,8 +44,14 @@ func (p *Plugin) collectPluginModels() []pluginapi.ModelInfo {
 	list := rt.Catalog.List()
 	out := make([]pluginapi.ModelInfo, 0, len(list)*2)
 
+	settings := rt.Settings.Get()
 	for _, m := range list {
-		safeLimit := bridge.EffectiveInputTokenLimit(m.MaxTokens)
+		var safeLimit int64
+		if settings.LargePromptMode == bridge.LargePromptModeAttachment {
+			safeLimit = settings.ModelContextTokens
+		} else {
+			safeLimit = bridge.EffectiveInputTokenLimitWithCap(m.MaxTokens, settings.ModelContextTokens)
+		}
 		info := pluginapi.ModelInfo{
 			ID:                        m.ID,
 			Object:                    "model",
