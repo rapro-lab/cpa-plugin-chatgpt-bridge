@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/rapro-lab/cpa-plugin-chatgpt-bridge/internal/bridge"
 	"github.com/rapro-lab/cpa-plugin-chatgpt-bridge/internal/pluginabi"
@@ -16,15 +17,16 @@ import (
 type HostCallFunc func(method string, payload []byte) ([]byte, error)
 
 type Plugin struct {
-	mu             sync.RWMutex
-	ctx            context.Context
-	cancel         context.CancelFunc
-	pluginCfg      PluginConfig
-	bridgeCfg      bridge.Config
-	dataDir        string
-	runtime        *bridge.Runtime
-	hostCall       HostCallFunc
-	serviceStopped atomic.Bool
+	mu                   sync.RWMutex
+	ctx                  context.Context
+	cancel               context.CancelFunc
+	pluginCfg            PluginConfig
+	bridgeCfg            bridge.Config
+	dataDir              string
+	runtime              *bridge.Runtime
+	hostCall             HostCallFunc
+	serviceStopped       atomic.Bool
+	lastModelSyncAttempt time.Time
 }
 
 func NewPlugin(hostCall HostCallFunc) *Plugin {

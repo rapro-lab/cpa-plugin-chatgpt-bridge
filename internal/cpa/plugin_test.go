@@ -62,13 +62,13 @@ func TestPluginLifecycleAndExtensionSync(t *testing.T) {
 		t.Fatalf("expected prefixed model to route to self, got %+v", rr)
 	}
 
-	unprefixedReq, _ := json.Marshal(pluginapi.ModelRouteRequest{RequestedModel: "gpt-5-5-thinking"})
+	unprefixedReq, _ := json.Marshal(pluginapi.ModelRouteRequest{RequestedModel: "gpt-6-t-mini"})
 	unprefixedResp, err := p.HandleMethod(pluginabi.MethodModelRoute, unprefixedReq)
 	if err != nil {
 		t.Fatalf("model.route unprefixed failed: %v", err)
 	}
 	if !unprefixedResp.(pluginapi.ModelRouteResponse).Handled {
-		t.Fatalf("expected unprefixed gpt-5-5-thinking to be handled")
+		t.Fatalf("expected unprefixed gpt-6-t-mini to be handled")
 	}
 
 	// 3. Test management /extension-sync endpoint

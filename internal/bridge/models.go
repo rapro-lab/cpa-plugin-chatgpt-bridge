@@ -36,36 +36,28 @@ func EffectiveInputTokenLimit(upstreamMax int64) int64 {
 }
 
 var bundledModels = []ModelMetadata{
-	{ID: "gpt-5-3", DisplayName: "GPT-5.3", MaxTokens: 52815, Source: "bundled", SupportsAnon: true},
-	{ID: "gpt-5-5", DisplayName: "GPT-5.5", MaxTokens: 52815, Source: "bundled", SupportsAnon: true},
-	{ID: "gpt-5-mini", DisplayName: "GPT-5 Mini", MaxTokens: 8191, Source: "bundled", SupportsAnon: true},
-	{ID: "gpt-5-3-mini", DisplayName: "GPT-5.3 Mini", MaxTokens: 52815, Source: "bundled", SupportsAnon: true},
-	{ID: "gpt-5-5-mini", DisplayName: "GPT-5.5 Mini", MaxTokens: 52815, Source: "bundled", SupportsAnon: true},
-	{ID: "gpt-5-4-t-mini", DisplayName: "GPT-5.4 Thinking Mini", MaxTokens: 262144, Source: "bundled", SupportsAnon: false, SupportsReasoning: true},
-	{ID: "gpt-5-6", DisplayName: "GPT-5.6", MaxTokens: 52815, Source: "bundled", SupportsAnon: true},
+	{ID: "auto", DisplayName: "ChatGPT Auto", MaxTokens: 34834, Source: "bundled", SupportsAnon: true},
 	{ID: "gpt-5-6-mini", DisplayName: "GPT-5.6 Mini", MaxTokens: 34834, Source: "bundled", SupportsAnon: true},
 	{ID: "gpt-5-6-t-mini", DisplayName: "GPT-5.6 Thinking Mini", MaxTokens: 262144, Source: "bundled", SupportsAnon: false, SupportsReasoning: true},
 	{ID: "gpt-5-6-t-mini-mini", DisplayName: "GPT-5.6 Thinking Mini Mini", MaxTokens: 262144, Source: "bundled", SupportsAnon: false, SupportsReasoning: true},
+	{ID: "gpt-5.6-luna-wm", DisplayName: "GPT-5.6 Luna", MaxTokens: 262144, Source: "bundled", SupportsAnon: true},
+	{ID: "gpt-5.6-terra-wm", DisplayName: "GPT-5.6 Terra", MaxTokens: 262144, Source: "bundled", SupportsAnon: true},
 	{ID: "gpt-6", DisplayName: "GPT-6", MaxTokens: 34834, Source: "bundled", SupportsAnon: true},
 	{ID: "gpt-6-mini", DisplayName: "GPT-6 Mini", MaxTokens: 34834, Source: "bundled", SupportsAnon: true},
 	{ID: "gpt-6-t-mini", DisplayName: "GPT-6 Thinking Mini", MaxTokens: 262144, Source: "bundled", SupportsAnon: false, SupportsReasoning: true},
 	{ID: "gpt-6-t-mini-mini", DisplayName: "GPT-6 Thinking Mini Mini", MaxTokens: 262144, Source: "bundled", SupportsAnon: false, SupportsReasoning: true},
 	{ID: "research", DisplayName: "Deep Research", MaxTokens: 34815, Source: "bundled", SupportsAnon: false},
-	{ID: "auto", DisplayName: "ChatGPT Auto", MaxTokens: 34834, Source: "bundled", SupportsAnon: true},
-	{ID: "gpt-5-5-instant", DisplayName: "GPT-5.5 Instant", MaxTokens: 52815, Source: "bundled", SupportsAnon: true},
-	{ID: "gpt-5-6-instant", DisplayName: "GPT-5.6 Instant", MaxTokens: 52815, Source: "bundled", SupportsAnon: true},
-	{ID: "gpt-5-5-thinking", DisplayName: "GPT-5.5 Thinking", MaxTokens: 262144, Source: "bundled", SupportsAnon: true, SupportsReasoning: true},
-	{ID: "gpt-5-6-thinking", DisplayName: "GPT-5.6 Thinking", MaxTokens: 262144, Source: "bundled", SupportsAnon: true, SupportsReasoning: true},
-	{ID: "gpt-5.5-wm", DisplayName: "GPT-5.5 WM", MaxTokens: 262144, Source: "bundled", SupportsAnon: true},
-	{ID: "gpt-5.6-sol-wm", DisplayName: "GPT-5.6 Sol WM", MaxTokens: 262144, Source: "bundled", SupportsAnon: true},
-	{ID: "gpt-5.6-terra-wm", DisplayName: "GPT-5.6 Terra WM", MaxTokens: 262144, Source: "bundled", SupportsAnon: true},
-	{ID: "gpt-5.6-luna-wm", DisplayName: "GPT-5.6 Luna WM", MaxTokens: 262144, Source: "bundled", SupportsAnon: true},
-	{ID: "o3", DisplayName: "OpenAI o3", MaxTokens: 196608, Source: "bundled", SupportsAnon: true, SupportsReasoning: true},
+}
+
+func isInternalModelSlug(slug string) bool {
+	lower := strings.ToLower(strings.TrimSpace(slug))
+	return strings.HasPrefix(lower, "chatgpt_alpha_model_external_access_reserved_gate")
 }
 
 type ModelCatalog struct {
-	mu     sync.RWMutex
-	models map[string]ModelMetadata
+	mu          sync.RWMutex
+	models      map[string]ModelMetadata
+	hasLiveSync bool
 }
 
 func NewModelCatalog() *ModelCatalog {
@@ -76,6 +68,12 @@ func NewModelCatalog() *ModelCatalog {
 		c.models[m.ID] = m
 	}
 	return c
+}
+
+func (c *ModelCatalog) HasLiveSync() bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.hasLiveSync
 }
 
 func (c *ModelCatalog) Get(id string) (ModelMetadata, bool) {
@@ -103,13 +101,18 @@ func (c *ModelCatalog) List() []ModelMetadata {
 	return out
 }
 
+// UpsertRemote replaces the active catalog with the live models returned by
+// ChatGPT's /backend-api/models endpoint (filtering out internal alpha gates).
+// If entries contains no usable slugs, the existing catalog is preserved.
 func (c *ModelCatalog) UpsertRemote(entries []AndroidModelEntry) (added int, updated int) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	now := time.Now().UTC().Format(time.RFC3339)
+	next := make(map[string]ModelMetadata, len(entries))
+
 	for _, entry := range entries {
 		slug := strings.TrimSpace(entry.Slug)
-		if slug == "" {
+		if slug == "" || isInternalModelSlug(slug) {
 			continue
 		}
 		existing, exists := c.models[slug]
@@ -122,7 +125,7 @@ func (c *ModelCatalog) UpsertRemote(entries []AndroidModelEntry) (added int, upd
 			if maxTok <= 0 {
 				maxTok = 52815
 			}
-			c.models[slug] = ModelMetadata{
+			next[slug] = ModelMetadata{
 				ID:                slug,
 				DisplayName:       display,
 				Description:       strings.TrimSpace(entry.Description),
@@ -150,10 +153,16 @@ func (c *ModelCatalog) UpsertRemote(entries []AndroidModelEntry) (added int, upd
 		}
 		existing.Source = "live"
 		existing.ObservedAt = now
-		c.models[slug] = existing
+		next[slug] = existing
 		if changed {
 			updated++
 		}
 	}
+
+	if len(next) == 0 {
+		return 0, 0
+	}
+	c.models = next
+	c.hasLiveSync = true
 	return added, updated
 }

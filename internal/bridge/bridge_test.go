@@ -233,3 +233,44 @@ func TestAccountStorePerModelCooldown(t *testing.T) {
 		t.Fatal("expected ClearCooldowns to clear per-model cooldown")
 	}
 }
+
+func TestModelCatalogLiveSyncReplacesBundledAndFiltersGates(t *testing.T) {
+	cat := NewModelCatalog()
+	if cat.HasLiveSync() {
+		t.Fatal("expected HasLiveSync=false before remote sync")
+	}
+	if cat.Has("gpt-5-3") || cat.Has("o3") {
+		t.Fatal("expected legacy slugs removed from bundled fallback catalog")
+	}
+	if !cat.Has("gpt-6-mini") {
+		t.Fatal("expected active bundled model gpt-6-mini before live sync")
+	}
+
+	// Empty or internal-only remote response must preserve existing catalog
+	cat.UpsertRemote([]AndroidModelEntry{
+		{Slug: "chatgpt_alpha_model_external_access_reserved_gate_12", MaxTokens: 262144},
+	})
+	if cat.HasLiveSync() || !cat.Has("gpt-6-mini") {
+		t.Fatal("expected internal-only remote list to preserve existing catalog")
+	}
+
+	// Live sync replaces bundled models with only live non-internal models
+	cat.UpsertRemote([]AndroidModelEntry{
+		{Slug: "gpt-6", Title: "GPT-6", MaxTokens: 34834},
+		{Slug: "gpt-6-t-mini", Title: "GPT-6 Thinking Mini", MaxTokens: 262144},
+		{Slug: "chatgpt_alpha_model_external_access_reserved_gate_13", MaxTokens: 262144},
+	})
+	if !cat.HasLiveSync() {
+		t.Fatal("expected HasLiveSync=true after live sync")
+	}
+	got := cat.List()
+	if len(got) != 2 {
+		t.Fatalf("expected exactly 2 live models, got %d: %+v", len(got), got)
+	}
+	if !cat.Has("gpt-6") || !cat.Has("gpt-6-t-mini") {
+		t.Fatalf("expected live models present, got %+v", got)
+	}
+	if cat.Has("gpt-6-mini") || cat.Has("chatgpt_alpha_model_external_access_reserved_gate_13") {
+		t.Fatalf("expected stale bundled and internal gate models pruned, got %+v", got)
+	}
+}

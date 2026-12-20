@@ -1,6 +1,7 @@
 package cpa
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 	"time"
@@ -9,11 +10,35 @@ import (
 	"github.com/rapro-lab/cpa-plugin-chatgpt-bridge/internal/pluginapi"
 )
 
+func (p *Plugin) ensureLiveModels(rt *bridge.Runtime) {
+	if rt == nil || rt.Catalog.HasLiveSync() {
+		return
+	}
+	rec, ok := rt.Accounts.PickReady("")
+	if !ok || strings.TrimSpace(rec.AccessToken) == "" {
+		return
+	}
+	p.mu.Lock()
+	if !p.lastModelSyncAttempt.IsZero() && time.Since(p.lastModelSyncAttempt) < time.Minute {
+		p.mu.Unlock()
+		return
+	}
+	p.lastModelSyncAttempt = time.Now()
+	p.mu.Unlock()
+
+	ctx, cancel := context.WithTimeout(p.ctx, 8*time.Second)
+	defer cancel()
+	if models, err := rt.Client.FetchModels(ctx, rec.AccessToken); err == nil && len(models) > 0 {
+		rt.Catalog.UpsertRemote(models)
+	}
+}
+
 func (p *Plugin) collectPluginModels() []pluginapi.ModelInfo {
 	rt, err := p.Runtime()
 	if err != nil {
 		return nil
 	}
+	p.ensureLiveModels(rt)
 	prefix := strings.TrimSpace(p.Config().ModelPrefix)
 	now := time.Now().Unix()
 	list := rt.Catalog.List()
